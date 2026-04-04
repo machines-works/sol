@@ -1,10 +1,14 @@
 pub mod create;
 pub mod destroy;
+pub mod exec;
+pub mod image;
+pub mod logs;
 pub mod pause;
 pub mod resume;
 pub mod snapshot;
 pub mod start;
 pub mod status;
+pub mod verify;
 
 use clap::Subcommand;
 use std::path::PathBuf;
