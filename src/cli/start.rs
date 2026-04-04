@@ -1,0 +1,172 @@
+use anyhow::{bail, Context, Result};
+use std::path::{Path, PathBuf};
+
+use crate::config::SolConfig;
+use crate::state::{InstanceStatus, StateStore};
+use crate::vm::client::FirecrackerClient;
+use crate::vm::jailer::Jailer;
+use crate::vm::snapshot::SnapshotEngine;
+use crate::vm::types::{
+    BootSource, Drive, MachineConfig, MemBackend, NetworkInterface, SnapshotLoad, Vsock,
+};
+
+pub async fn run_start(name: &str, config_path: &Path, state_dir: &Path) -> Result<()> {
+    // Load config and state
+    let config = SolConfig::load(config_path)
+        .with_context(|| format!("failed to load config from {}", config_path.display()))?;
+
+    let instance_config = config.instance.get(name).with_context(|| {
+        format!("instance '{}' not found in config", name)
+    })?;
+
+    let store = StateStore::new(state_dir.to_path_buf());
+    let mut state = store.load(name)
+        .with_context(|| format!("instance '{}' not found. Run 'sol create {}' first.", name, name))?;
+
+    // Check not already running
+    if matches!(state.status, InstanceStatus::Running) {
+        bail!("instance '{}' is already running (PID: {:?})", name, state.pid);
+    }
+
+    // Check for latest snapshot
+    let snap_engine = SnapshotEngine::new(config.snapshots.dir.clone());
+    let latest_snap = snap_engine.latest(name)?;
+
+    // Set up jailer
+    let jailer = Jailer {
+        firecracker_bin: "firecracker".into(),
+        jailer_bin: "jailer".into(),
+        chroot_base: config.jailer.chroot_base.clone(),
+        uid: config.jailer.uid,
+        gid: config.jailer.gid,
+    };
+
+    // Prepare chroot and spawn firecracker
+    jailer.prepare_chroot(name)?;
+    let child = jailer.spawn_direct(name)?;
+    let pid = child.id();
+
+    // Wait for socket to appear (poll up to 5 seconds)
+    let socket = jailer.socket_path(name);
+    let deadline = tokio::time::Instant::now() + tokio::time::Duration::from_secs(5);
+    while !socket.exists() {
+        if tokio::time::Instant::now() >= deadline {
+            bail!(
+                "timed out waiting for Firecracker socket at {}",
+                socket.display()
+            );
+        }
+        tokio::time::sleep(tokio::time::Duration::from_millis(50)).await;
+    }
+
+    let client = FirecrackerClient::new(socket.clone());
+
+    if let Some(snap) = &latest_snap {
+        // Restore from snapshot
+        let snap_dir = snap_engine.snapshot_dir(name, &snap.id);
+        let load_req = SnapshotLoad {
+            snapshot_path: snap_dir.join("snapshot"),
+            mem_backend: MemBackend {
+                backend_type: "File".to_string(),
+                backend_path: snap_dir.join("mem"),
+            },
+            resume_vm: true,
+        };
+        client.load_snapshot(&load_req).await
+            .context("failed to load snapshot")?;
+        println!("Restored from snapshot: {}", snap.id);
+    } else {
+        // Cold boot — configure machine
+        client
+            .set_machine_config(&MachineConfig {
+                vcpu_count: instance_config.vcpus,
+                mem_size_mib: instance_config.memory_mib,
+                track_dirty_pages: true,
+            })
+            .await
+            .context("failed to set machine config")?;
+
+        // Derive kernel path: same directory as rootfs, named "vmlinux"
+        let kernel_path = instance_config
+            .rootfs
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .join("vmlinux");
+
+        client
+            .set_boot_source(&BootSource {
+                kernel_image_path: kernel_path,
+                boot_args: "console=ttyS0 reboot=k panic=1 pci=off".to_string(),
+            })
+            .await
+            .context("failed to set boot source")?;
+
+        // Add rootfs drive
+        client
+            .add_drive(&Drive {
+                drive_id: "rootfs".to_string(),
+                path_on_host: instance_config.rootfs.clone(),
+                is_root_device: true,
+                is_read_only: false,
+            })
+            .await
+            .context("failed to add rootfs drive")?;
+
+        // Add workspace drive
+        client
+            .add_drive(&Drive {
+                drive_id: "workspace".to_string(),
+                path_on_host: instance_config.workspace_path.clone(),
+                is_root_device: false,
+                is_read_only: false,
+            })
+            .await
+            .context("failed to add workspace drive")?;
+
+        // Add source drive if it exists
+        if instance_config.source_readonly.exists() {
+            client
+                .add_drive(&Drive {
+                    drive_id: "source".to_string(),
+                    path_on_host: instance_config.source_readonly.clone(),
+                    is_root_device: false,
+                    is_read_only: true,
+                })
+                .await
+                .context("failed to add source drive")?;
+        }
+
+        // Add vsock
+        client
+            .add_vsock(&Vsock {
+                guest_cid: 3,
+                uds_path: PathBuf::from("vsock.sock"),
+            })
+            .await
+            .context("failed to add vsock")?;
+
+        // Add network interface
+        let tap_name = format!("tap-{}", &name[..std::cmp::min(name.len(), 11)]);
+        client
+            .add_network_interface(&NetworkInterface {
+                iface_id: "eth0".to_string(),
+                host_dev_name: tap_name,
+                guest_mac: None,
+            })
+            .await
+            .context("failed to add network interface")?;
+
+        // Start the instance
+        client.start().await.context("failed to start VM")?;
+        println!("Cold boot complete.");
+    }
+
+    // Update state to Running with PID
+    state.status = InstanceStatus::Running;
+    state.pid = Some(pid);
+    state.socket_path = Some(socket);
+    store.save(name, &state)?;
+
+    println!("Instance '{}' is running (PID: {})", name, pid);
+    Ok(())
+}

@@ -1,3 +1,9 @@
+pub mod create;
+pub mod destroy;
+pub mod pause;
+pub mod resume;
+pub mod snapshot;
+pub mod start;
 pub mod status;
 
 use clap::Subcommand;

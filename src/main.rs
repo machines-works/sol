@@ -22,6 +22,24 @@ async fn main() -> Result<()> {
     let state_dir = PathBuf::from(".sol/state");
 
     match app.command {
+        sol::cli::Commands::Create { name, config } => {
+            sol::cli::create::run_create(&name, &config, &state_dir)?;
+        }
+        sol::cli::Commands::Start { name, config } => {
+            sol::cli::start::run_start(&name, &config, &state_dir).await?;
+        }
+        sol::cli::Commands::Pause { name, config } => {
+            sol::cli::pause::run_pause(&name, &config, &state_dir).await?;
+        }
+        sol::cli::Commands::Resume { name, config } => {
+            sol::cli::resume::run_resume(&name, &config, &state_dir).await?;
+        }
+        sol::cli::Commands::Destroy { name, .. } => {
+            sol::cli::destroy::run_destroy(&name, &state_dir)?;
+        }
+        sol::cli::Commands::Snapshot { name, tag, config } => {
+            sol::cli::snapshot::run_snapshot(&name, tag.as_deref(), &config, &state_dir).await?;
+        }
         sol::cli::Commands::Status { name, .. } => {
             sol::cli::status::run_status(name.as_deref(), &state_dir)?;
         }
