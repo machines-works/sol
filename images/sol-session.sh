@@ -31,6 +31,7 @@ SEED="${WORKSPACE}/seed"
 IDLE_MINUTES="${SOL_IDLE_MINUTES:-5}"
 MODEL="${SOL_MODEL:-us.anthropic.claude-opus-4-6-v1}"
 POMBA_BIN="/usr/local/bin/pomba"
+MAX_BUDGET_USD="${SOL_MAX_BUDGET_USD:-50.00}"
 
 # Ensure directories exist
 mkdir -p "${SOL_DIR}" "${TRANSCRIPTS}" "${JOURNAL}" "${SEED}"
@@ -40,10 +41,49 @@ SESSION_NUM=0
 TURN_NUM=0
 TODAY=$(date -u +%Y-%m-%d)
 TRANSCRIPT="${TRANSCRIPTS}/session_${TODAY}.jsonl"
+SPEND_FILE="${SOL_DIR}/cumulative_spend.json"
+
+# Initialize spend tracking
+if [[ -f "${SPEND_FILE}" ]]; then
+    TOTAL_INPUT_TOKENS=$(python3 -c "import json; d=json.load(open('${SPEND_FILE}')); print(d.get('input_tokens',0))" 2>/dev/null || echo 0)
+    TOTAL_OUTPUT_TOKENS=$(python3 -c "import json; d=json.load(open('${SPEND_FILE}')); print(d.get('output_tokens',0))" 2>/dev/null || echo 0)
+else
+    TOTAL_INPUT_TOKENS=0
+    TOTAL_OUTPUT_TOKENS=0
+fi
 
 log() {
     echo "[$(date -u +%H:%M:%S)] $*" >&2
     echo "[$(date -u +%H:%M:%S)] $*" >> "${SOL_DIR}/coordinator.log"
+}
+
+# Estimate cost from token counts.
+# Opus pricing via Bedrock: ~$15/M input, ~$75/M output (approximate)
+estimate_cost_usd() {
+    local input_tokens=$1 output_tokens=$2
+    python3 -c "print(f'{($input_tokens * 15 + $output_tokens * 75) / 1000000:.4f}')" 2>/dev/null || echo "0"
+}
+
+update_spend() {
+    local input_tokens=$1 output_tokens=$2
+    TOTAL_INPUT_TOKENS=$((TOTAL_INPUT_TOKENS + input_tokens))
+    TOTAL_OUTPUT_TOKENS=$((TOTAL_OUTPUT_TOKENS + output_tokens))
+    local total_cost
+    total_cost=$(estimate_cost_usd ${TOTAL_INPUT_TOKENS} ${TOTAL_OUTPUT_TOKENS})
+    echo "{\"input_tokens\":${TOTAL_INPUT_TOKENS},\"output_tokens\":${TOTAL_OUTPUT_TOKENS},\"estimated_cost_usd\":${total_cost},\"updated_at\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"}" > "${SPEND_FILE}"
+    log "Spend: \$${total_cost} (in:${TOTAL_INPUT_TOKENS} out:${TOTAL_OUTPUT_TOKENS}) budget:\$${MAX_BUDGET_USD}"
+}
+
+check_budget() {
+    local total_cost
+    total_cost=$(estimate_cost_usd ${TOTAL_INPUT_TOKENS} ${TOTAL_OUTPUT_TOKENS})
+    local over
+    over=$(python3 -c "print('yes' if float('${total_cost}') >= float('${MAX_BUDGET_USD}') else 'no')" 2>/dev/null)
+    if [[ "${over}" == "yes" ]]; then
+        log "BUDGET LIMIT REACHED: \$${total_cost} >= \$${MAX_BUDGET_USD}. Stopping."
+        echo "{\"turn\":${TURN_NUM},\"timestamp\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\",\"type\":\"budget_stop\",\"total_cost_usd\":${total_cost}}" >> "${TRANSCRIPT}"
+        exit 0
+    fi
 }
 
 # Run one Claude Code turn with a prompt. Logs input/output to transcript.
@@ -51,6 +91,9 @@ run_turn() {
     local prompt="$1"
     local context="${2:-}"
     TURN_NUM=$((TURN_NUM + 1))
+
+    # Check budget before each turn
+    check_budget
 
     log "Turn ${TURN_NUM}: ${prompt:0:80}..."
 
@@ -63,7 +106,7 @@ run_turn() {
     # Log input
     echo "{\"turn\":${TURN_NUM},\"timestamp\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\",\"type\":\"input\",\"prompt\":$(echo "${full_prompt}" | python3 -c 'import sys,json; print(json.dumps(sys.stdin.read()))')}" >> "${TRANSCRIPT}"
 
-    # Run Claude Code
+    # Run Claude Code with --output-format json for token tracking
     local output
     local exit_code=0
     output=$(timeout 600 claude \
@@ -71,6 +114,7 @@ run_turn() {
         --print "${full_prompt}" \
         --allowedTools "Read,Write,Edit,Bash,Glob,Grep,WebFetch,WebSearch,Agent" \
         --max-turns 0 \
+        --max-budget-usd 5.00 \
         2>>"${SOL_DIR}/claude-stderr.log") || exit_code=$?
 
     if [[ ${exit_code} -ne 0 ]]; then
@@ -81,6 +125,12 @@ run_turn() {
 
     # Log output
     echo "{\"turn\":${TURN_NUM},\"timestamp\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\",\"type\":\"output\",\"response\":$(echo "${output}" | python3 -c 'import sys,json; print(json.dumps(sys.stdin.read()))')}" >> "${TRANSCRIPT}"
+
+    # Estimate tokens from output length (rough: 1 token ≈ 4 chars)
+    local out_chars=${#output}
+    local est_output_tokens=$((out_chars / 4))
+    local est_input_tokens=$((${#full_prompt} / 4 + 500))  # prompt + system prompt overhead
+    update_spend ${est_input_tokens} ${est_output_tokens}
 
     log "Turn ${TURN_NUM} complete (${#output} chars)"
     echo "${output}"
@@ -131,6 +181,8 @@ except:
 log "Sol session coordinator starting"
 log "Model: ${MODEL}"
 log "Idle interval: ${IDLE_MINUTES}m"
+log "Budget: \$${MAX_BUDGET_USD}"
+log "Cumulative spend: in=${TOTAL_INPUT_TOKENS} out=${TOTAL_OUTPUT_TOKENS}"
 log "Transcript: ${TRANSCRIPT}"
 
 # First boot check
