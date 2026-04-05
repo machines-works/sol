@@ -42,6 +42,9 @@ pub async fn run_start(name: &str, config_path: &Path, state_dir: &Path) -> Resu
         gid: config.jailer.gid,
     };
 
+    // Inject credentials into rootfs before boot
+    inject_credentials(&instance_config.rootfs)?;
+
     // Prepare chroot and spawn firecracker
     jailer.prepare_chroot(name)?;
     let child = jailer.spawn_direct(name)?;
@@ -182,5 +185,54 @@ pub async fn run_start(name: &str, config_path: &Path, state_dir: &Path) -> Resu
     store.save(name, &state)?;
 
     println!("Instance '{}' is running (PID: {})", name, pid);
+    Ok(())
+}
+
+/// Inject AWS credentials into the rootfs so claude-session.service can read them.
+/// Mounts the rootfs ext4, writes /etc/sol/credentials, unmounts.
+fn inject_credentials(rootfs: &Path) -> Result<()> {
+    use std::process::Command;
+
+    // Read credentials from environment (set by the operator)
+    let aws_key = std::env::var("AWS_ACCESS_KEY_ID")
+        .context("AWS_ACCESS_KEY_ID not set — needed for Bedrock credentials injection")?;
+    let aws_secret = std::env::var("AWS_SECRET_ACCESS_KEY")
+        .context("AWS_SECRET_ACCESS_KEY not set — needed for Bedrock credentials injection")?;
+    let aws_region = std::env::var("AWS_REGION").unwrap_or_else(|_| "us-east-1".to_string());
+
+    let creds_content = format!(
+        "AWS_ACCESS_KEY_ID={}\nAWS_SECRET_ACCESS_KEY={}\nAWS_REGION={}\n",
+        aws_key, aws_secret, aws_region
+    );
+
+    // Mount rootfs, write credentials, unmount
+    let mount_dir = tempfile::TempDir::new().context("creating temp mount dir")?;
+    let mount_path = mount_dir.path();
+
+    let status = Command::new("sudo")
+        .args(["mount", "-o", "loop", &rootfs.to_string_lossy(), &mount_path.to_string_lossy()])
+        .status()
+        .context("mounting rootfs")?;
+    if !status.success() {
+        anyhow::bail!("failed to mount rootfs for credential injection");
+    }
+
+    // Write credentials file
+    let creds_dir = mount_path.join("etc/sol");
+    Command::new("sudo").args(["mkdir", "-p", &creds_dir.to_string_lossy()]).status()?;
+    Command::new("sudo")
+        .args(["bash", "-c", &format!("echo '{}' > {}/credentials", creds_content.trim(), creds_dir.display())])
+        .status()?;
+    Command::new("sudo")
+        .args(["chmod", "600", &format!("{}/credentials", creds_dir.display())])
+        .status()?;
+
+    // Unmount
+    Command::new("sudo")
+        .args(["umount", &mount_path.to_string_lossy()])
+        .status()
+        .context("unmounting rootfs")?;
+
+    tracing::info!("Injected AWS credentials into rootfs");
     Ok(())
 }

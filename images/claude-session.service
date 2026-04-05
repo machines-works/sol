@@ -1,16 +1,16 @@
 [Unit]
 Description=Claude Code Persistent Session
-After=network.target
+After=network.target static-dns.service
 [Service]
 Type=simple
 User=claude
 WorkingDirectory=/home/claude/workspace
 Environment=CLAUDE_CODE_AUTO_COMPACT_WINDOW=1000000
-# Gateway IP = Bifrost host. Resolved at service start.
-ExecStartPre=/bin/bash -c 'GATEWAY=$(ip route show default | awk "/default/ {print \\$$3}"); echo "ANTHROPIC_BASE_URL=http://$${GATEWAY}:8080/v1" > /tmp/sol-env'
-EnvironmentFile=-/tmp/sol-env
-ExecStart=/usr/bin/claude --model us.anthropic.claude-opus-4-6-v1 --allowedTools "Read,Write,Edit,Bash,Glob,Grep,WebFetch,WebSearch,Agent" --max-turns 0
+Environment=CLAUDE_CODE_USE_BEDROCK=1
+# AWS credentials injected via /etc/sol/credentials (written by sol on boot)
+EnvironmentFile=-/etc/sol/credentials
+ExecStart=/usr/bin/claude --model us.anthropic.claude-opus-4-6-v1 --allowedTools "Read,Write,Edit,Bash,Glob,Grep,WebFetch,WebSearch,Agent" --max-turns 0 --print "Welcome back. Your workspace is /home/claude/workspace. Read your journal to remember where you left off. Read seed/ if this is your first time. You have no task. You have no deadline. You have time."
 Restart=on-failure
-RestartSec=10
+RestartSec=30
 [Install]
 WantedBy=multi-user.target
