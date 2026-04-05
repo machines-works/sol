@@ -10,7 +10,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     python3 python3-pip python3-venv && rm -rf /var/lib/apt/lists/*
 RUN curl -fsSL https://go.dev/dl/go1.22.5.linux-amd64.tar.gz | tar -C /usr/local -xz
 ENV PATH="/usr/local/go/bin:${PATH}"
-RUN useradd -m -s /bin/bash -u 1000 claude \
+RUN userdel -r ubuntu 2>/dev/null || true \
+    && useradd -m -s /bin/bash -u 1000 claude \
     && mkdir -p /home/claude/.claude && chown -R claude:claude /home/claude
 RUN npm install -g @anthropic-ai/claude-code
 RUN mkdir -p /home/claude/workspace && chown claude:claude /home/claude/workspace

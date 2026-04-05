@@ -146,11 +146,16 @@ pub async fn run_start(name: &str, config_path: &Path, state_dir: &Path) -> Resu
                 .context("failed to add source drive")?;
         }
 
-        // Add vsock
+        // Add vsock (use absolute path in jailer chroot to avoid CWD issues)
+        let vsock_path = config.jailer.chroot_base.join(name).join("vsock.sock");
+        // Clean stale vsock socket
+        if vsock_path.exists() {
+            let _ = std::fs::remove_file(&vsock_path);
+        }
         client
             .add_vsock(&Vsock {
                 guest_cid: 3,
-                uds_path: PathBuf::from("vsock.sock"),
+                uds_path: vsock_path,
             })
             .await
             .context("failed to add vsock")?;

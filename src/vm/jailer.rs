@@ -55,12 +55,16 @@ impl Jailer {
 
     pub fn spawn_direct(&self, instance: &str) -> Result<std::process::Child> {
         let socket = self.socket_path(instance);
+        let chroot = self.chroot_dir(instance);
 
-        // Remove stale socket if it exists
-        if socket.exists() {
-            fs::remove_file(&socket).with_context(|| {
-                format!("failed to remove stale socket: {}", socket.display())
-            })?;
+        // Remove stale sockets (api.sock and vsock.sock)
+        for entry in fs::read_dir(&chroot).into_iter().flatten() {
+            if let Ok(entry) = entry {
+                let path = entry.path();
+                if path.extension().map_or(false, |e| e == "sock") {
+                    let _ = fs::remove_file(&path);
+                }
+            }
         }
 
         let child = Command::new(&self.firecracker_bin)
