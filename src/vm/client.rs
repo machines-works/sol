@@ -23,9 +23,18 @@ impl FirecrackerClient {
     }
 
     async fn put(&self, path: &str, body: &impl Serialize) -> Result<()> {
+        self.request("PUT", path, body).await
+    }
+
+    async fn patch(&self, path: &str, body: &impl Serialize) -> Result<()> {
+        self.request("PATCH", path, body).await
+    }
+
+    async fn request(&self, method: &str, path: &str, body: &impl Serialize) -> Result<()> {
         let json = serde_json::to_string(body).context("failed to serialize request body")?;
         let request = format!(
-            "PUT {} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\nAccept: */*\r\n\r\n{}",
+            "{} {} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\nAccept: */*\r\n\r\n{}",
+            method,
             path,
             json.len(),
             json
@@ -102,14 +111,14 @@ impl FirecrackerClient {
         let req = VmStateRequest {
             state: VmState::Paused,
         };
-        self.put("/vm", &req).await
+        self.patch("/vm", &req).await
     }
 
     pub async fn resume(&self) -> Result<()> {
         let req = VmStateRequest {
             state: VmState::Resumed,
         };
-        self.put("/vm", &req).await
+        self.patch("/vm", &req).await
     }
 
     pub async fn create_snapshot(&self, snap: &SnapshotCreate) -> Result<()> {

@@ -5,6 +5,7 @@ use crate::config::SolConfig;
 use crate::state::{InstanceStatus, StateStore};
 use crate::vm::client::FirecrackerClient;
 use crate::vm::jailer::Jailer;
+use crate::vm::network::TapDevice;
 use crate::vm::snapshot::SnapshotEngine;
 use crate::vm::types::{
     BootSource, Drive, MachineConfig, MemBackend, NetworkInterface, SnapshotLoad, Vsock,
@@ -61,6 +62,11 @@ pub async fn run_start(name: &str, config_path: &Path, state_dir: &Path) -> Resu
 
     let client = FirecrackerClient::new(socket.clone());
 
+    // Create tap device for guest networking (both cold boot and snapshot resume need it)
+    let tap = TapDevice::for_instance(name);
+    tap.create(config.jailer.uid)
+        .context("failed to create tap device")?;
+
     if let Some(snap) = &latest_snap {
         // Restore from snapshot
         let snap_dir = snap_engine.snapshot_dir(name, &snap.id);
@@ -93,10 +99,14 @@ pub async fn run_start(name: &str, config_path: &Path, state_dir: &Path) -> Resu
             .unwrap_or_else(|| Path::new("."))
             .join("vmlinux");
 
+        let boot_args = format!(
+            "console=ttyS0 reboot=k panic=1 pci=off {}",
+            tap.kernel_ip_arg()
+        );
         client
             .set_boot_source(&BootSource {
                 kernel_image_path: kernel_path,
-                boot_args: "console=ttyS0 reboot=k panic=1 pci=off".to_string(),
+                boot_args,
             })
             .await
             .context("failed to set boot source")?;
@@ -145,12 +155,11 @@ pub async fn run_start(name: &str, config_path: &Path, state_dir: &Path) -> Resu
             .await
             .context("failed to add vsock")?;
 
-        // Add network interface
-        let tap_name = format!("tap-{}", &name[..std::cmp::min(name.len(), 11)]);
+        // Add network interface (tap device already created above)
         client
             .add_network_interface(&NetworkInterface {
                 iface_id: "eth0".to_string(),
-                host_dev_name: tap_name,
+                host_dev_name: tap.name.clone(),
                 guest_mac: None,
             })
             .await

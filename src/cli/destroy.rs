@@ -2,6 +2,7 @@ use anyhow::{Context, Result};
 use std::path::Path;
 
 use crate::state::{InstanceStatus, StateStore};
+use crate::vm::network::TapDevice;
 
 pub fn run_destroy(name: &str, state_dir: &Path) -> Result<()> {
     let store = StateStore::new(state_dir.to_path_buf());
@@ -25,6 +26,12 @@ pub fn run_destroy(name: &str, state_dir: &Path) -> Result<()> {
                 }
             }
         }
+    }
+
+    // Clean up tap device
+    let tap = TapDevice::for_instance(name);
+    if let Err(e) = tap.destroy() {
+        eprintln!("warning: failed to remove tap device {}: {}", tap.name, e);
     }
 
     // Remove state file (keeps workspace + snapshots)
