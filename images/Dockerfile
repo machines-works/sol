@@ -28,6 +28,16 @@ RUN mkdir -p /home/claude/.claude \
     > /home/claude/.claude/settings.json \
     && chown -R claude:claude /home/claude/.claude
 RUN echo 'CLAUDE_CODE_AUTO_COMPACT_WINDOW=1000000' >> /etc/environment
+
+# DNS resolver — /etc/resolv.conf is a Docker bind mount during build, so write
+# to a temp location and have a oneshot service copy it on first boot.
+RUN echo -e "nameserver 8.8.8.8\nnameserver 1.1.1.1" > /etc/resolv.conf.static
+RUN printf '[Unit]\nDescription=Set static DNS\nBefore=network.target\n[Service]\nType=oneshot\nExecStart=/bin/bash -c "cp /etc/resolv.conf.static /etc/resolv.conf"\nRemainAfterExit=yes\n[Install]\nWantedBy=sysinit.target\n' > /etc/systemd/system/static-dns.service \
+    && systemctl enable static-dns.service
+
+# Disable systemd-resolved (we use static resolv.conf)
+RUN systemctl disable systemd-resolved.service 2>/dev/null || true
+
 RUN passwd -l root
 USER claude
 WORKDIR /home/claude/workspace

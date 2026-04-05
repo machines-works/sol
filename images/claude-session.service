@@ -6,7 +6,10 @@ Type=simple
 User=claude
 WorkingDirectory=/home/claude/workspace
 Environment=CLAUDE_CODE_AUTO_COMPACT_WINDOW=1000000
-ExecStart=/usr/bin/claude --model claude-opus-4-6 --allowedTools "Read,Write,Edit,Bash,Glob,Grep,WebFetch,WebSearch,Agent" --max-turns 0
+# Gateway IP = Bifrost host. Resolved at service start.
+ExecStartPre=/bin/bash -c 'GATEWAY=$(ip route show default | awk "/default/ {print \\$$3}"); echo "ANTHROPIC_BASE_URL=http://$${GATEWAY}:8080/v1" > /tmp/sol-env'
+EnvironmentFile=-/tmp/sol-env
+ExecStart=/usr/bin/claude --model us.anthropic.claude-opus-4-6-v1 --allowedTools "Read,Write,Edit,Bash,Glob,Grep,WebFetch,WebSearch,Agent" --max-turns 0
 Restart=on-failure
 RestartSec=10
 [Install]
