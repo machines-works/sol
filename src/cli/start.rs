@@ -42,8 +42,13 @@ pub async fn run_start(name: &str, config_path: &Path, state_dir: &Path) -> Resu
         gid: config.jailer.gid,
     };
 
-    // Inject credentials into rootfs before boot
-    inject_credentials(&instance_config.rootfs)?;
+    // Create tap device first (needed for IP discovery)
+    let tap = TapDevice::for_instance(name);
+    tap.create(config.jailer.uid)
+        .context("failed to create tap device")?;
+
+    // Inject Bifrost URL into rootfs (uses tap host IP)
+    inject_bifrost_env(&instance_config.rootfs, &tap.host_ip)?;
 
     // Prepare chroot and spawn firecracker
     jailer.prepare_chroot(name)?;
@@ -64,11 +69,6 @@ pub async fn run_start(name: &str, config_path: &Path, state_dir: &Path) -> Resu
     }
 
     let client = FirecrackerClient::new(socket.clone());
-
-    // Create tap device for guest networking (both cold boot and snapshot resume need it)
-    let tap = TapDevice::for_instance(name);
-    tap.create(config.jailer.uid)
-        .context("failed to create tap device")?;
 
     if let Some(snap) = &latest_snap {
         // Restore from snapshot
@@ -188,24 +188,11 @@ pub async fn run_start(name: &str, config_path: &Path, state_dir: &Path) -> Resu
     Ok(())
 }
 
-/// Inject AWS credentials into the rootfs so claude-session.service can read them.
-/// Mounts the rootfs ext4, writes /etc/sol/credentials, unmounts.
-fn inject_credentials(rootfs: &Path) -> Result<()> {
+/// Inject Bifrost URL into the rootfs so claude-session.service routes through the gateway.
+/// The host_ip is the tap device's host-side IP (guest's gateway).
+fn inject_bifrost_env(rootfs: &Path, host_ip: &str) -> Result<()> {
     use std::process::Command;
 
-    // Read credentials from environment (set by the operator)
-    let aws_key = std::env::var("AWS_ACCESS_KEY_ID")
-        .context("AWS_ACCESS_KEY_ID not set — needed for Bedrock credentials injection")?;
-    let aws_secret = std::env::var("AWS_SECRET_ACCESS_KEY")
-        .context("AWS_SECRET_ACCESS_KEY not set — needed for Bedrock credentials injection")?;
-    let aws_region = std::env::var("AWS_REGION").unwrap_or_else(|_| "us-east-1".to_string());
-
-    let creds_content = format!(
-        "AWS_ACCESS_KEY_ID={}\nAWS_SECRET_ACCESS_KEY={}\nAWS_REGION={}\n",
-        aws_key, aws_secret, aws_region
-    );
-
-    // Mount rootfs, write credentials, unmount
     let mount_dir = tempfile::TempDir::new().context("creating temp mount dir")?;
     let mount_path = mount_dir.path();
 
@@ -214,25 +201,25 @@ fn inject_credentials(rootfs: &Path) -> Result<()> {
         .status()
         .context("mounting rootfs")?;
     if !status.success() {
-        anyhow::bail!("failed to mount rootfs for credential injection");
+        anyhow::bail!("failed to mount rootfs for env injection");
     }
 
-    // Write credentials file
-    let creds_dir = mount_path.join("etc/sol");
-    Command::new("sudo").args(["mkdir", "-p", &creds_dir.to_string_lossy()]).status()?;
+    let env_content = format!("ANTHROPIC_BASE_URL=http://{}:8080/anthropic", host_ip);
+
+    let env_dir = mount_path.join("etc/sol");
+    Command::new("sudo").args(["mkdir", "-p", &env_dir.to_string_lossy()]).status()?;
     Command::new("sudo")
-        .args(["bash", "-c", &format!("echo '{}' > {}/credentials", creds_content.trim(), creds_dir.display())])
+        .args(["bash", "-c", &format!("echo '{}' > {}/env", env_content, env_dir.display())])
         .status()?;
     Command::new("sudo")
-        .args(["chmod", "600", &format!("{}/credentials", creds_dir.display())])
+        .args(["chmod", "644", &format!("{}/env", env_dir.display())])
         .status()?;
 
-    // Unmount
     Command::new("sudo")
         .args(["umount", &mount_path.to_string_lossy()])
         .status()
         .context("unmounting rootfs")?;
 
-    tracing::info!("Injected AWS credentials into rootfs");
+    tracing::info!(host_ip, "Injected Bifrost URL into rootfs");
     Ok(())
 }

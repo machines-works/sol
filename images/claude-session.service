@@ -8,11 +8,12 @@ Type=simple
 User=claude
 WorkingDirectory=/home/claude/workspace
 Environment=CLAUDE_CODE_AUTO_COMPACT_WINDOW=1000000
-Environment=CLAUDE_CODE_USE_BEDROCK=1
+Environment=ANTHROPIC_API_KEY=dummy
 Environment=SOL_IDLE_MINUTES=5
-Environment=SOL_MODEL=us.anthropic.claude-opus-4-6-v1
-# AWS credentials injected via /etc/sol/credentials (written by sol on boot)
-EnvironmentFile=-/etc/sol/credentials
+Environment=SOL_MODEL=bedrock/us.anthropic.claude-opus-4-6-v1
+# ANTHROPIC_BASE_URL injected via /etc/sol/env (written by sol on boot)
+# Routes through Bifrost on host for cost tracking + budget limits
+EnvironmentFile=-/etc/sol/env
 ExecStart=/usr/local/bin/sol-session.sh
 Restart=on-failure
 RestartSec=30
