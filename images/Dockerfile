@@ -16,6 +16,15 @@ RUN userdel -r ubuntu 2>/dev/null || true \
 RUN npm install -g @anthropic-ai/claude-code
 RUN mkdir -p /home/claude/workspace && chown claude:claude /home/claude/workspace
 RUN mkdir -p /home/claude/workspace/source
+# Mount workspace volume — a oneshot service that polls for /dev/vdb and mounts it.
+# The fstab approach and systemd .mount units both fail because udev is slow in Firecracker.
+RUN printf '#!/bin/bash\nfor i in $(seq 1 60); do\n  [ -b /dev/vdb ] && mount /dev/vdb /home/claude/workspace && chown claude:claude /home/claude/workspace && echo "Workspace mounted" && exit 0\n  sleep 1\ndone\necho "WARNING: /dev/vdb not found after 60s"\nexit 1\n' > /usr/local/bin/mount-workspace.sh \
+    && chmod +x /usr/local/bin/mount-workspace.sh
+RUN printf '[Unit]\nDescription=Mount workspace volume\nDefaultDependencies=no\nAfter=local-fs-pre.target\nBefore=local-fs.target\n[Service]\nType=oneshot\nExecStart=/usr/local/bin/mount-workspace.sh\nRemainAfterExit=yes\n[Install]\nWantedBy=local-fs.target\n' > /etc/systemd/system/mount-workspace.service \
+    && systemctl enable mount-workspace.service
+
+COPY sol-session.sh /usr/local/bin/sol-session.sh
+RUN chmod +x /usr/local/bin/sol-session.sh
 COPY claude-session.service /etc/systemd/system/
 COPY pomba-daemon.service /etc/systemd/system/
 COPY workspace-commit.service /etc/systemd/system/

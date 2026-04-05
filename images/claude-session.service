@@ -1,15 +1,19 @@
 [Unit]
-Description=Claude Code Persistent Session
-After=network.target static-dns.service
+Description=Claude Code Persistent Session (Sol Coordinator)
+After=network.target static-dns.service mount-workspace.service
+Requires=mount-workspace.service
+Wants=pomba-daemon.service
 [Service]
 Type=simple
 User=claude
 WorkingDirectory=/home/claude/workspace
 Environment=CLAUDE_CODE_AUTO_COMPACT_WINDOW=1000000
 Environment=CLAUDE_CODE_USE_BEDROCK=1
+Environment=SOL_IDLE_MINUTES=5
+Environment=SOL_MODEL=us.anthropic.claude-opus-4-6-v1
 # AWS credentials injected via /etc/sol/credentials (written by sol on boot)
 EnvironmentFile=-/etc/sol/credentials
-ExecStart=/usr/bin/claude --model us.anthropic.claude-opus-4-6-v1 --allowedTools "Read,Write,Edit,Bash,Glob,Grep,WebFetch,WebSearch,Agent" --max-turns 0 --print "Welcome back. Your workspace is /home/claude/workspace. Read your journal to remember where you left off. Read seed/ if this is your first time. You have no task. You have no deadline. You have time."
+ExecStart=/usr/local/bin/sol-session.sh
 Restart=on-failure
 RestartSec=30
 [Install]
