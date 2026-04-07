@@ -4,3 +4,4 @@
 # Kernel binaries (fetched via scripts/fetch-kernel.sh)
 images/kernel-criu
 images/kernel-criu.gz
+images/node.tar.xz
