@@ -17,4 +17,12 @@ if [ ! -f images/node.tar.xz ]; then
         -o images/node.tar.xz
 fi
 
+# Build with docker first, then import into Apple Containers
 docker build --network=host -t sol-base:latest -f images/Dockerfile .
+
+# Export from docker and load into Apple Containers' image store
+echo "Importing into Apple Containers..."
+docker save sol-base:latest -o /tmp/sol-base.tar
+container images load --input /tmp/sol-base.tar
+rm -f /tmp/sol-base.tar
+echo "Done. Image 'sol-base:latest' available for 'container run'."
