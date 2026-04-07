@@ -11,7 +11,7 @@ package struct Session: Sendable {
 /// Manages Apple Container lifecycle.
 package enum ContainerManager {
 
-    static let defaultImage = "docker.io/library/ubuntu:24.04"
+    static let defaultImage = "sol-base:latest"
 
     /// Ensure the container system service is running.
     package static func ensureSystemStarted() throws {
