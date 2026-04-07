@@ -125,13 +125,13 @@ package enum Checkpoint {
     }
 
     /// Ensure the container environment supports CRIU checkpoint/restore.
-    /// Disables io_uring (Node.js uses it, CRIU can't serialize it) and switches to iptables-legacy.
+    /// io_uring is disabled per-process via UV_USE_IO_URING=0 (set at container boot in ContainerManager).
+    /// This only handles iptables-legacy, which CRIU needs for network checkpoint/restore.
     package static func prepareEnvironment(name: String) throws {
         _ = try runScript(
             name: name,
             script: "sol-prepare-env.sh",
             fallback: """
-                echo 2 > /proc/sys/kernel/io_uring_disabled 2>/dev/null || true
                 which iptables-legacy >/dev/null 2>&1 && \
                     update-alternatives --set iptables /usr/sbin/iptables-legacy 2>/dev/null || true
                 """

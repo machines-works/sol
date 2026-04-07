@@ -122,6 +122,10 @@ package enum ContainerManager {
             args += ["--kernel", k]
         }
 
+        // Disable io_uring for Node.js/libuv — CRIU can't checkpoint io_uring descriptors.
+        // Scoped to the process level instead of kernel-wide sysctl.
+        args += ["-e", "UV_USE_IO_URING=0"]
+
         // Forward env vars from host
         let env = ProcessInfo.processInfo.environment
         for key in forwardedEnvVars {
