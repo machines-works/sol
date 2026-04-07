@@ -27,7 +27,7 @@ package enum Checkpoint {
         script: String,
         args: [String] = [],
         fallback: String
-    ) throws -> ContainerManager.RunResult {
+    ) throws -> (stdout: String, exitCode: Int32) {
         // Try the baked-in script first
         let scriptFile = scriptPath(script)
         let checkResult = try? ContainerManager.run(
@@ -36,7 +36,7 @@ package enum Checkpoint {
         )
 
         if checkResult?.exitCode == 0,
-           checkResult?.stdout.trimmingCharacters(in: .whitespacesAndNewlines) == "ok" {
+           checkResult?.stdout.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines) == "ok" {
             let cmd = (["/bin/bash", scriptFile] + args)
             return try ContainerManager.run(name: containerName, command: cmd)
         }
@@ -79,7 +79,7 @@ package enum Checkpoint {
             name: name,
             command: ["/bin/bash", "-c", "cat \(pidFile) 2>/dev/null"]
         ) {
-            let pidStr = result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+            let pidStr = result.stdout.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines)
             if let pid = Int32(pidStr) {
                 // Validate PID is still alive
                 if let check = try? ContainerManager.run(
@@ -120,7 +120,7 @@ package enum Checkpoint {
         )
 
         guard let result else { return nil }
-        let pidStr = result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+        let pidStr = result.stdout.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines)
         return Int32(pidStr)
     }
 
@@ -183,7 +183,7 @@ package enum Checkpoint {
             name: name,
             command: ["/bin/bash", "-c", "du -sh \(checkpointDir) | cut -f1"]
         )
-        let size = sizeResult?.stdout.trimmingCharacters(in: .whitespacesAndNewlines) ?? "unknown"
+        let size = sizeResult?.stdout.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines) ?? "unknown"
 
         return CheckpointResult(pid: pid, size: size, path: checkpointDir)
     }
@@ -238,9 +238,9 @@ package enum Checkpoint {
         }
 
         // Read the restored PID from script output
-        let pidStr = result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
-            .components(separatedBy: .newlines).last ?? ""
-        guard let pid = Int32(pidStr.trimmingCharacters(in: .whitespacesAndNewlines)) else {
+        let pidStr = result.stdout.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines)
+            .components(separatedBy: CharacterSet.newlines).last ?? ""
+        guard let pid = Int32(pidStr.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines)) else {
             throw CheckpointError.restoreFailed(
                 output: "Could not read restored PID from output: \(result.stdout)",
                 log: ""
