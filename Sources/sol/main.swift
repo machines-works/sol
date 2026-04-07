@@ -33,6 +33,8 @@ struct CLI {
                 try cmdFreeze(Array(args.dropFirst()))
             case "thaw":
                 try cmdThaw(Array(args.dropFirst()))
+            case "fetch-kernel":
+                try cmdFetchKernel(Array(args.dropFirst()))
             default:
                 print("Unknown command: \(command)")
                 printUsage()
@@ -103,6 +105,9 @@ struct CLI {
         print("  Provisioning dev environment...")
         try Provision.devEnvironment(name: sessionName)
 
+        // Inject secrets into /run/secrets/ (tmpfs — in-memory, not on disk)
+        try ContainerManager.injectSecrets(name: sessionName)
+
         print("  Session '\(sessionName)' is ready.")
 
         if Provision.anthropicAPIKey() != nil {
@@ -141,9 +146,20 @@ struct CLI {
             print("Usage: sol exec <name> [command...]")
             exit(1)
         }
-        let cmd = args.count > 1 ? Array(args.dropFirst()) : ["/bin/bash"]
-        // This replaces the process — never returns
-        ContainerManager.exec(name: name, command: cmd)
+        if args.count > 1 {
+            // Explicit command — source secrets then exec it
+            let userCmd = Array(args.dropFirst()).joined(separator: " ")
+            ContainerManager.exec(name: name, command: [
+                "/bin/bash", "-c",
+                "[ -f /run/secrets/env ] && . /run/secrets/env; exec \(userCmd)"
+            ])
+        } else {
+            // Default shell — source secrets into interactive bash
+            ContainerManager.exec(name: name, command: [
+                "/bin/bash", "-c",
+                "[ -f /run/secrets/env ] && . /run/secrets/env; exec /bin/bash"
+            ])
+        }
     }
 
     static func cmdStop(_ args: [String]) throws {
@@ -204,10 +220,11 @@ struct CLI {
             try Provision.devEnvironment(name: name)
         }
 
-        // Env vars are injected at container creation time via `container run -e`.
-        // Just exec claude in /workspace.
+        // Source secrets from /run/secrets/env (tmpfs) then exec claude.
+        // Write PID file before exec'ing — bash writes $$, then exec replaces it (same PID).
         ContainerManager.exec(name: name, command: [
-            "/bin/bash", "-c", "cd /workspace && claude"
+            "/bin/bash", "-c",
+            "[ -f /run/secrets/env ] && . /run/secrets/env; cd /workspace && mkdir -p /workspace/.sol && echo $$ > /workspace/.sol/agent.pid && exec claude"
         ])
     }
 
@@ -290,6 +307,8 @@ struct CLI {
         // Attempt CRIU checkpoint of the agent process tree
         if Checkpoint.hasCRIU(name: name) {
             if let pid = Checkpoint.findAgentPID(name: name) {
+                context.agentPID = pid
+                context.agentName = "claude"
                 print("  Found agent process (PID \(pid)), checkpointing...")
                 do {
                     let result = try Checkpoint.dump(name: name, pid: pid)
@@ -342,6 +361,9 @@ struct CLI {
         _ = try ContainerManager.up(name: name, mounts: [(host: ".", guest: "/workspace")])
         try Provision.devEnvironment(name: name)
 
+        // Inject secrets into /run/secrets/ (tmpfs — in-memory, not on disk)
+        try ContainerManager.injectSecrets(name: name)
+
         // Inject MCP config if servers are running
         let runningMCP = MCPPool.servers.filter { MCPPool.isRunning($0) }
         if !runningMCP.isEmpty {
@@ -358,6 +380,10 @@ struct CLI {
                 do {
                     let pid = try Checkpoint.restore(name: name)
                     processRestored = true
+                    // Update session context with restored PID
+                    var updatedContext = ctx
+                    updatedContext.agentPID = pid
+                    try? SessionManager.save(updatedContext, to: cwd)
                     print("  Agent process restored (PID \(pid))")
                     print("  Claude Code session is live — conversation context intact.")
                 } catch {
@@ -371,6 +397,10 @@ struct CLI {
                 do {
                     let pid = try Checkpoint.restore(name: name)
                     processRestored = true
+                    // Update session context with restored PID
+                    var updatedContext = ctx
+                    updatedContext.agentPID = pid
+                    try? SessionManager.save(updatedContext, to: cwd)
                     print("  Agent process restored (PID \(pid))")
                     print("  Claude Code session is live — conversation context intact.")
                 } catch {
@@ -406,6 +436,40 @@ struct CLI {
         }
     }
 
+    static func cmdFetchKernel(_ args: [String]) throws {
+        let force = args.contains("--force")
+
+        // Check if kernel already exists
+        if !force, let existing = ContainerManager.criuKernelPath() {
+            print("CRIU kernel found: \(existing)")
+            print("Use --force to re-download.")
+            return
+        }
+
+        // Find fetch-kernel.sh relative to the sol binary or in the source tree
+        let execURL = URL(fileURLWithPath: CommandLine.arguments[0]).deletingLastPathComponent()
+        let scriptCandidates = [
+            (execURL.appendingPathComponent("../share/sol/fetch-kernel.sh").path as NSString).standardizingPath,
+            (execURL.appendingPathComponent("../../scripts/fetch-kernel.sh").path as NSString).standardizingPath,
+        ]
+        guard let script = scriptCandidates.first(where: { FileManager.default.fileExists(atPath: $0) }) else {
+            print("fetch-kernel.sh not found.")
+            print("Download manually: https://github.com/Sharpi-AI/world/releases (sol-kernel-v6.12.28)")
+            print("Then set SOL_KERNEL_PATH to the downloaded file.")
+            exit(1)
+        }
+
+        var scriptArgs = [script]
+        if force { scriptArgs.append("--force") }
+        let result = try shell("/bin/bash", arguments: scriptArgs)
+        if result.exitCode != 0 {
+            print("Kernel download failed: \(result.stderr)")
+            exit(1)
+        }
+        let path = result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+        print("CRIU kernel ready: \(path)")
+    }
+
     static func printUsage() {
         print("""
         sol — Isolated, governed sessions for AI coding agents
@@ -417,6 +481,7 @@ struct CLI {
           sol claude <name>           Launch Claude Code inside session
           sol freeze <name>           Save session context + stop session
           sol thaw <name>             Restart session + show resume context
+          sol fetch-kernel [--force]  Download CRIU-enabled kernel
           sol mcp [start|stop|status|inject <name>]  Manage shared MCP servers
           sol stop <name>             Stop session
           sol down <name>             Stop and remove session

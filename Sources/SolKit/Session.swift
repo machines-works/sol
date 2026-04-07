@@ -11,6 +11,8 @@ package struct SessionContext: Codable, Sendable {
     package var notes: String?
     package var savedAt: String
     package var hasCheckpoint: Bool
+    package var agentPID: Int32?
+    package var agentName: String?
 
     package init(
         sessionName: String,
@@ -19,7 +21,9 @@ package struct SessionContext: Codable, Sendable {
         modifiedFiles: [String] = [],
         activeTask: String? = nil,
         notes: String? = nil,
-        hasCheckpoint: Bool = false
+        hasCheckpoint: Bool = false,
+        agentPID: Int32? = nil,
+        agentName: String? = nil
     ) {
         self.sessionName = sessionName
         self.branch = branch
@@ -28,6 +32,8 @@ package struct SessionContext: Codable, Sendable {
         self.activeTask = activeTask
         self.notes = notes
         self.hasCheckpoint = hasCheckpoint
+        self.agentPID = agentPID
+        self.agentName = agentName
 
         let fmt = ISO8601DateFormatter()
         self.savedAt = fmt.string(from: Date())

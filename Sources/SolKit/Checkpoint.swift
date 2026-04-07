@@ -68,9 +68,30 @@ package enum Checkpoint {
         return result.exitCode == 0
     }
 
-    /// Find the root PID of the Claude Code process tree inside the container.
-    /// Returns the PID of the top-level `claude` process (parent of subagents).
+    /// PID file path inside the container, written at agent launch.
+    static let pidFile = "/workspace/.sol/agent.pid"
+
+    /// Find the root PID of the agent process tree inside the container.
+    /// Tries the PID file first (reliable, written at launch), then falls back to pgrep.
     package static func findAgentPID(name: String, agent: String = "claude") -> Int32? {
+        // Try PID file first — written at agent launch, most reliable
+        if let result = try? ContainerManager.run(
+            name: name,
+            command: ["/bin/bash", "-c", "cat \(pidFile) 2>/dev/null"]
+        ) {
+            let pidStr = result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let pid = Int32(pidStr) {
+                // Validate PID is still alive
+                if let check = try? ContainerManager.run(
+                    name: name,
+                    command: ["/bin/bash", "-c", "kill -0 \(pid) 2>/dev/null && echo alive"]
+                ), check.stdout.contains("alive") {
+                    return pid
+                }
+            }
+        }
+
+        // Fall back to script/pgrep (for sessions started before PID tracking)
         let result = try? runScript(
             name: name,
             script: "sol-find-agent.sh",

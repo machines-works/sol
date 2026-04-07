@@ -43,26 +43,55 @@ package enum ContainerManager {
         (".gitconfig", "/root/.gitconfig"),
     ]
 
-    /// Resolve the path to the CRIU-enabled kernel shipped with sol.
-    /// Looks next to the sol binary, then in common install locations.
+    /// Resolve the path to the CRIU-enabled kernel.
+    /// Search order:
+    ///   1. SOL_KERNEL_PATH env var (explicit override)
+    ///   2. Next to binary: ../share/sol/kernel-criu (Homebrew install)
+    ///   3. User cache: ~/.sol/kernels/kernel-criu-* (downloaded via fetch-kernel.sh)
+    ///   4. Dev tree: ../../images/kernel-criu (local development)
+    ///   5. System paths: /opt/homebrew/share/sol/kernel-criu, /usr/local/share/sol/kernel-criu
     package static func criuKernelPath() -> String? {
-        // 1. Next to the running binary
+        let fm = FileManager.default
+
+        // 1. Explicit override
+        if let envPath = ProcessInfo.processInfo.environment["SOL_KERNEL_PATH"],
+           fm.fileExists(atPath: envPath) {
+            return envPath
+        }
+
+        // 2. Next to running binary (Homebrew layout)
         let execURL = URL(fileURLWithPath: CommandLine.arguments[0]).deletingLastPathComponent()
-        let candidates = [
+        let relCandidates = [
             execURL.appendingPathComponent("../share/sol/kernel-criu").path,
             execURL.appendingPathComponent("kernel-criu").path,
-            // 2. Build tree (development)
-            execURL.appendingPathComponent("../../images/kernel-criu").path,
-            // 3. Homebrew
-            "/opt/homebrew/share/sol/kernel-criu",
-            "/usr/local/share/sol/kernel-criu",
         ]
-        for path in candidates {
+        for path in relCandidates {
             let resolved = (path as NSString).standardizingPath
-            if FileManager.default.fileExists(atPath: resolved) {
-                return resolved
+            if fm.fileExists(atPath: resolved) { return resolved }
+        }
+
+        // 3. User cache — pick the newest kernel-criu-* file
+        let cacheDir = fm.homeDirectoryForCurrentUser
+            .appendingPathComponent(".sol/kernels").path
+        if let entries = try? fm.contentsOfDirectory(atPath: cacheDir) {
+            let kernels = entries
+                .filter { $0.hasPrefix("kernel-criu-") }
+                .sorted()
+            if let latest = kernels.last {
+                let path = (cacheDir as NSString).appendingPathComponent(latest)
+                if fm.fileExists(atPath: path) { return path }
             }
         }
+
+        // 4. Dev tree
+        let devPath = (execURL.appendingPathComponent("../../images/kernel-criu").path as NSString).standardizingPath
+        if fm.fileExists(atPath: devPath) { return devPath }
+
+        // 5. System paths
+        for sysPath in ["/opt/homebrew/share/sol/kernel-criu", "/usr/local/share/sol/kernel-criu"] {
+            if fm.fileExists(atPath: sysPath) { return sysPath }
+        }
+
         return nil
     }
 
@@ -129,6 +158,44 @@ package enum ContainerManager {
             throw SessionError.createFailed(result.stderr)
         }
         return result.stdout
+    }
+
+    /// Inject secrets from host environment into /run/secrets/ (tmpfs) inside the container.
+    /// This is the primary secrets path — /run/secrets/ is in-memory, never persisted to disk.
+    /// Each secret is written as an individual file (12-factor style) plus a combined
+    /// sourceable env file at /run/secrets/env.
+    package static func injectSecrets(name: String) throws {
+        let env = ProcessInfo.processInfo.environment
+        let secrets = forwardedEnvVars.compactMap { key -> (String, String)? in
+            guard let val = env[key] else { return nil }
+            return (key, val)
+        }
+
+        guard !secrets.isEmpty else { return }
+
+        // Build a script that creates /run/secrets/ and writes each secret.
+        // Use base64 encoding to avoid shell escaping issues with secret values.
+        var script = "mkdir -p /run/secrets && chmod 700 /run/secrets"
+
+        for (key, val) in secrets {
+            let b64 = Data(val.utf8).base64EncodedString()
+            script += " && echo '\(b64)' | base64 -d > /run/secrets/\(key)"
+            script += " && chmod 600 /run/secrets/\(key)"
+        }
+
+        // Write combined env file for sourcing
+        let envLines = secrets.map { key, val -> String in
+            let b64 = Data(val.utf8).base64EncodedString()
+            return "export \(key)=\"$(echo '\(b64)' | base64 -d)\""
+        }.joined(separator: "\n")
+        let envB64 = Data(envLines.utf8).base64EncodedString()
+        script += " && echo '\(envB64)' | base64 -d > /run/secrets/env"
+        script += " && chmod 600 /run/secrets/env"
+
+        let result = try run(name: name, command: ["/bin/bash", "-c", script])
+        if result.exitCode != 0 {
+            throw SessionError.secretsInjectionFailed(result.stdout)
+        }
     }
 
     /// Copy host config files into a running session.
@@ -215,6 +282,7 @@ package enum SessionError: Error, CustomStringConvertible {
     case listFailed(String)
     case stopFailed(String)
     case removeFailed(String)
+    case secretsInjectionFailed(String)
 
     package var description: String {
         switch self {
@@ -223,6 +291,7 @@ package enum SessionError: Error, CustomStringConvertible {
         case .listFailed(let msg): "Failed to list sessiones: \(msg)"
         case .stopFailed(let msg): "Failed to stop session: \(msg)"
         case .removeFailed(let msg): "Failed to remove session: \(msg)"
+        case .secretsInjectionFailed(let msg): "Failed to inject secrets: \(msg)"
         }
     }
 }
