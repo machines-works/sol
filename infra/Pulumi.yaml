@@ -1,3 +1,0 @@
-name: sol-sandbox
-runtime: go
-description: Azure VMs for sol persistent Firecracker sandboxes
