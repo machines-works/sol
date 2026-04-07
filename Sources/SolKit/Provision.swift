@@ -23,9 +23,9 @@ package enum Provision {
             ("Installing Claude Code", "npm install -g @anthropic-ai/claude-code >/dev/null 2>&1"),
             ("Installing CRIU", """
                 apt-get install -y -qq software-properties-common >/dev/null 2>&1 && \
-                add-apt-repository -y ppa:criu/ppa >/dev/null 2>&1 && \
-                apt-get update -qq >/dev/null 2>&1 && \
-                apt-get install -y -qq criu >/dev/null 2>&1
+                add-apt-repository -y ppa:criu/ppa && \
+                apt-get update -qq && \
+                apt-get install -y -qq criu
                 """),
         ]
 

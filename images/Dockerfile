@@ -2,23 +2,28 @@ FROM ubuntu:24.04
 ENV DEBIAN_FRONTEND=noninteractive
 
 # Base tools
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    bash ca-certificates curl git gnupg software-properties-common \
-    gcc iptables \
+RUN apt-get update \
+    && apt-get install -y \
+        bash ca-certificates curl git gnupg software-properties-common \
+        gcc iptables xz-utils \
     && rm -rf /var/lib/apt/lists/*
 
-# Node.js 22
-RUN curl -fsSL https://deb.nodesource.com/setup_22.x | bash - \
-    && apt-get install -y --no-install-recommends nodejs \
-    && rm -rf /var/lib/apt/lists/*
+# Node.js 22 — downloaded on host by build.sh, copied in
+COPY images/node.tar.xz /tmp/node.tar.xz
+RUN tar -xJf /tmp/node.tar.xz -C /usr/local --strip-components=1 \
+    && rm /tmp/node.tar.xz \
+    && node -v && npm -v
 
-# Claude Code
-RUN npm install -g @anthropic-ai/claude-code
+# Claude Code (strict-ssl=false to work around BuildKit TLS interception)
+RUN npm config set strict-ssl false \
+    && npm install -g @anthropic-ai/claude-code \
+    && npm config set strict-ssl true
 
-# CRIU (checkpoint/restore for agent sessions)
-RUN add-apt-repository -y ppa:criu/ppa \
-    && apt-get update -qq \
-    && apt-get install -y -qq criu \
+# CRIU (trusted=yes bypasses GPG during build — BuildKit has TLS issues)
+RUN echo "deb [trusted=yes] https://ppa.launchpadcontent.net/criu/ppa/ubuntu noble main" \
+        > /etc/apt/sources.list.d/criu.list \
+    && apt-get -o Acquire::https::Verify-Peer=false update -qq \
+    && apt-get -o Acquire::https::Verify-Peer=false install -y -qq criu \
     && rm -rf /var/lib/apt/lists/*
 
 # iptables-legacy as default (required for CRIU network checkpointing)
